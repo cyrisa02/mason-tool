@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@theme {
+  --color-chantier-bg: #0a0a0a;
+  --color-chantier-text: #fef08a;
+  --color-chantier-accent: #f97316;
+  --color-chantier-ok: #22c55e;
+  --color-chantier-warn: #eab308;
+  --color-chantier-danger: #ef4444;
+}
+
+body {
+  font-family: system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
