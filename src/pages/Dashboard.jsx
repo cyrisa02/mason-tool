@@ -1,20 +1,40 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { computeStatus, statusColor } from "../lib/status";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
 export default function Dashboard() {
+  const nav = useNavigate();
+  const [user, setUser] = useState(null);
   const [chantiers, setChantiers] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [email, setEmail] = useState(null);
 
   useEffect(() => {
+    // 1. Session au montage
     supabase.auth.getSession().then(({ data: { session } }) => {
-      setEmail(session?.user?.email);
+      setUser(session?.user ?? null);
+      if (session?.user) loadChantiers();
+      else setLoading(false);
     });
 
+    // 2. Écoute des changements (login/logout) → l'UI se met à jour en direct
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+      if (session?.user) loadChantiers();
+      else {
+        setChantiers([]);
+        setLoading(false);
+      }
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  function loadChantiers() {
     supabase
       .from("chantiers")
       .select("*, lots(*, materiaux(*))")
@@ -23,9 +43,37 @@ export default function Dashboard() {
         if (!error) setChantiers(data || []);
         setLoading(false);
       });
-  }, []);
+  }
 
-  // Agrégation des statuts
+  if (loading) return <p className="p-6 text-gray-500">Chargement…</p>;
+
+  // ── ÉCRAN NON CONNECTÉ : CTA plein écran ──
+  if (!user) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[80vh] p-6 text-center space-y-6">
+        <div className="text-6xl">🏗️</div>
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">MasonTool</h1>
+          <p className="text-gray-500 mt-2">
+            Chiffrage express et suivi matériaux,
+            <br />
+            même hors réseau sur le chantier.
+          </p>
+        </div>
+        <button
+          onClick={() => nav("/login")}
+          className="w-full max-w-xs bg-chantier-accent text-white font-bold py-4 rounded-xl shadow-lg active:scale-95 transition"
+        >
+          Se connecter / Créer un compte
+        </button>
+        <p className="text-xs text-gray-400">
+          Tes données restent les tiennes, sécurisées par utilisateur.
+        </p>
+      </div>
+    );
+  }
+
+  // ── ÉCRAN CONNECTÉ : stats + liste ──
   const stats = {
     bloques: 0,
     derives: 0,
@@ -33,60 +81,48 @@ export default function Dashboard() {
     enCours: 0,
     termines: 0,
   };
-
-  const chantiersTries = (chantiers || []).map((c) => {
+  const tries = chantiers.map((c) => {
     const st = computeStatus(c);
     if (st.level === "danger") stats.bloques++;
     else if (st.label === "À surveiller") stats.derives++;
     else if (st.label === "À préparer") stats.aPreparer++;
-    else if (st.label === "En cours") stats.enCours++;
     else if (st.label === "Terminé") stats.termines++;
+    else stats.enCours++;
     return { ...c, _status: st };
   });
 
-  // Tri : bloqués d'abord, puis dérivés, puis à préparer, puis en cours, puis terminés
   const ordre = { danger: 0, warn: 1, ok: 2 };
-  chantiersTries.sort((a, b) => {
-    if (ordre[a._status.level] !== ordre[b._status.level])
-      return ordre[a._status.level] - ordre[b._status.level];
-    return new Date(b.created_at) - new Date(a.created_at);
-  });
+  tries.sort((a, b) =>
+    ordre[a._status.level] !== ordre[b._status.level]
+      ? ordre[a._status.level] - ordre[b._status.level]
+      : new Date(b.created_at) - new Date(a.created_at),
+  );
 
-  // Alertes globales : matériaux en retard (tous chantiers confondus)
-  const retardsGlobaux = (chantiers || [])
-    .flatMap((c) => ({
-      chantier: c,
-      mats: (c.lots || []).flatMap((l) => l.materiaux || []),
-    }))
-    .flatMap(({ chantier, mats }) =>
-      mats
-        .filter(
-          (m) =>
-            m.date_prevue &&
-            m.date_prevue < today() &&
-            m.statut_livraison !== "recu",
-        )
-        .map((m) => ({ chantier, mat: m })),
+  const retardsGlobaux = chantiers
+    .flatMap((c) =>
+      (c.lots || [])
+        .flatMap((l) => l.materiaux || [])
+        .map((m) => ({ chantier: c, mat: m })),
+    )
+    .filter(
+      ({ mat }) =>
+        mat.date_prevue &&
+        mat.date_prevue < today() &&
+        mat.statut_livraison !== "recu",
     );
-
-  if (loading) return <p className="p-6 text-gray-500">Chargement…</p>;
 
   return (
     <div className="p-4 space-y-4">
-      {/* En-tête : session */}
       <div className="flex justify-between items-center">
         <h1 className="text-2xl font-bold">🏠 Dashboard</h1>
-        {email && (
-          <button
-            onClick={() => supabase.auth.signOut()}
-            className="text-sm text-gray-500 underline"
-          >
-            {email}
-          </button>
-        )}
+        <button
+          onClick={() => supabase.auth.signOut()}
+          className="text-sm text-gray-500 underline"
+        >
+          {user.email}
+        </button>
       </div>
 
-      {/* Cartes agrégées : vue d'ensemble en 4 chiffres */}
       <div className="grid grid-cols-2 gap-3">
         <div className="bg-red-50 border border-red-300 rounded-xl p-4">
           <p className="text-3xl font-bold text-red-700">{stats.bloques}</p>
@@ -110,7 +146,6 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Bloc alertes retard globales */}
       {retardsGlobaux.length > 0 && (
         <div className="bg-red-50 border border-red-300 rounded-xl p-3 space-y-2">
           <p className="font-bold text-red-700">
@@ -142,14 +177,13 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Liste des chantiers triée par urgence */}
-      {chantiersTries.length === 0 && (
+      {tries.length === 0 && (
         <p className="text-gray-500">
           Aucun chantier. Appuie sur ➕ pour en créer un.
         </p>
       )}
 
-      {chantiersTries.map((c) => (
+      {tries.map((c) => (
         <Link
           key={c.id}
           to={`/chantiers/${c.id}`}
